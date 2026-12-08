@@ -1,0 +1,132 @@
+name: Build, Autotag, and Release APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version_bump:
+        description: 'Version bump type (patch, minor, major)'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Autotag, Build APK & GitHub Release
+    runs-on: ubuntu-latest
+    if: "!startsWith(github.ref, 'refs/tags/') && !contains(github.event.head_commit.message, '[skip ci]')"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine next semantic version tag
+        id: tagger
+        run: |
+          git fetch --tags --force
+
+          EXISTING_HEAD_TAG=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ -n "$EXISTING_HEAD_TAG" ]; then
+            echo "HEAD already tagged as $EXISTING_HEAD_TAG"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+          LATEST_TAG=$(git tag -l "v*" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -z "$LATEST_TAG" ]; then
+            NEW_TAG="v1.0.0"
+          else
+            VERSION_NO_V=${LATEST_TAG#v}
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION_NO_V"
+            LAST_COMMIT_MSG=$(git log -1 --pretty=%B)
+
+            if [[ "$LAST_COMMIT_MSG" =~ (BREAKING|breaking) ]] || [ "${{ github.event.inputs.version_bump }}" == "major" ]; then
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+            elif [[ "$LAST_COMMIT_MSG" =~ (feat|feature) ]] || [ "${{ github.event.inputs.version_bump }}" == "minor" ]; then
+              MINOR=$((MINOR + 1))
+              PATCH=0
+            else
+              PATCH=$((PATCH + 1))
+            fi
+
+            NEW_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          fi
+
+          VERSION_NAME="${NEW_TAG#v}"
+          VERSION_CODE="${{ github.run_number }}"
+
+          echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "Computed tag: $NEW_TAG (versionCode=$VERSION_CODE)"
+
+      - name: Set up JDK 17
+        if: steps.tagger.outputs.skip != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        if: steps.tagger.outputs.skip != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Release APK (Debug-signed)
+        if: steps.tagger.outputs.skip != 'true'
+        run: |
+          gradle assembleRelease \
+            -PVERSION_NAME="${{ steps.tagger.outputs.version_name }}" \
+            -PVERSION_CODE="${{ steps.tagger.outputs.version_code }}" \
+            --no-daemon
+
+      - name: Rename APK asset
+        if: steps.tagger.outputs.skip != 'true'
+        run: |
+          mkdir -p release-assets
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "APK output not found!"
+            exit 1
+          fi
+          cp "$APK_PATH" "release-assets/vmt-kuningan-${{ steps.tagger.outputs.tag }}.apk"
+          ls -lh release-assets/
+
+      - name: Push Git tag
+        if: steps.tagger.outputs.skip != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "${{ steps.tagger.outputs.tag }}" -m "Release ${{ steps.tagger.outputs.tag }}"
+          git push origin "${{ steps.tagger.outputs.tag }}"
+
+      - name: Create GitHub Release
+        if: steps.tagger.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tagger.outputs.tag }}
+          name: "VMT Kuningan Android ${{ steps.tagger.outputs.tag }}"
+          generate_release_notes: true
+          files: release-assets/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

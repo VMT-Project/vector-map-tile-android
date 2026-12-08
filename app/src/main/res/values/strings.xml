@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">VMT Kuningan</string>
+    <string name="map_title">Peta Kabupaten Kuningan</string>
+    <string name="map_subtitle">Alun-Alun Kuningan • Taman Kota • Masjid Agung Syiarul Islam</string>
+    <string name="attribution_text">© OpenStreetMap contributors (ODbL) | VMT-Project</string>
+    <string name="zoom_in_desc">Perbesar peta</string>
+    <string name="zoom_out_desc">Perkecil peta</string>
+    <string name="recenter_desc">Pusatkan ke Alun-Alun Kuningan</string>
+</resources>
